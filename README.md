@@ -34,7 +34,7 @@ A self-hosted log aggregation and monitoring platform. Collects logs, metrics, a
 docker compose up -d
 ```
 
-Open **http://localhost:4433** — login: `admin@logwatch.local` / `changeme`
+Open **http://localhost:80** — login: `admin@logwatch.local` / `changeme`
 
 The demo container starts automatically and populates the dashboard with fake e-commerce logs, metrics, and health checks within a few seconds.
 
