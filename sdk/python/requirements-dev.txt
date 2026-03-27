@@ -1,0 +1,15 @@
+# Runtime
+-r requirements.txt
+
+# Async support
+httpx>=0.24
+
+# Testing
+pytest>=7
+pytest-asyncio>=0.23
+responses>=0.25
+respx>=0.20
+
+# Linting / typing
+mypy>=1.0
+ruff>=0.4
