@@ -12,6 +12,7 @@ type Config struct {
 	Host    HostConfig    `yaml:"host"`
 	Logs    []LogConfig   `yaml:"logs"`
 	Metrics MetricsConfig `yaml:"metrics"`
+	Checks  []CheckConfig `yaml:"checks"`
 }
 
 type ServerConfig struct {
@@ -43,6 +44,19 @@ type MultilineConfig struct {
 type MetricsConfig struct {
 	Interval time.Duration `yaml:"interval"`
 	Collect  []string      `yaml:"collect"`
+}
+
+type CheckConfig struct {
+	Name           string        `yaml:"name"`
+	Type           string        `yaml:"type"`
+	URL            string        `yaml:"url"`
+	Host           string        `yaml:"host"`
+	Port           int           `yaml:"port"`
+	Command        string        `yaml:"command"`
+	Interval       time.Duration `yaml:"interval"`
+	Timeout        time.Duration `yaml:"timeout"`
+	ExpectedStatus int           `yaml:"expected_status"`
+	Method         string        `yaml:"method"`
 }
 
 func Load(path string) (*Config, error) {

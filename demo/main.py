@@ -1,19 +1,31 @@
 """
 LogWatch Demo App
-Simulates a multi-service e-commerce platform generating realistic logs.
+Simulates a multi-service e-commerce platform generating realistic logs, metrics, and health checks.
+Uses the LogWatch Python SDK for all server communication.
 """
 
 import argparse
-import json
+import math
 import random
 import signal
 import sys
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Optional
-import urllib.request
-import urllib.error
+
+# SDK imports — resolve both the installed container path (/sdk/python)
+# and the local development path (../sdk/python relative to this file).
+import sys, os
+_sdk_paths = [
+    "/sdk/python",                                                          # Docker container
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sdk", "python"),  # local dev
+]
+for _p in _sdk_paths:
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from logwatch import AgentClient, LogWatchClient
+from logwatch.exceptions import LogWatchError
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -23,7 +35,7 @@ HOSTS = [
     {"name": "demo-worker-01", "token": "demo-token-worker-01", "tags": {"env": "production", "role": "worker"}},
 ]
 
-SERVICES = ["api-gateway", "order-service", "user-service", "payment-service", "inventory-service"]
+SERVICES        = ["api-gateway", "order-service", "user-service", "payment-service", "inventory-service"]
 WORKER_SERVICES = ["email-worker", "invoice-worker", "notification-worker", "analytics-worker"]
 
 HTTP_PATHS = [
@@ -70,47 +82,66 @@ JOB_TYPES = [
     "payment_receipt",
 ]
 
+# Demo alert rules to create at startup (idempotent — skipped if already exist)
+DEMO_ALERT_RULES = [
+    {
+        "name": "Payment service errors",
+        "type": "log",
+        "config": {"level": "ERROR", "q": "payment", "count": 5, "window_m": 5},
+        "severity": "critical",
+        "cooldown_s": 300,
+    },
+    {
+        "name": "High CPU usage",
+        "type": "metric",
+        "config": {"metric_name": "cpu.usage_percent", "operator": ">", "threshold": 85, "window_m": 5, "aggregation": "avg"},
+        "severity": "warning",
+        "cooldown_s": 600,
+    },
+    {
+        "name": "Dead host detected",
+        "type": "host",
+        "config": {},
+        "severity": "critical",
+        "cooldown_s": 120,
+    },
+    {
+        "name": "Auth lockouts",
+        "type": "log",
+        "config": {"level": "ERROR", "q": "account locked", "count": 3, "window_m": 10},
+        "severity": "warning",
+        "cooldown_s": 600,
+    },
+]
+
 shutdown_event = threading.Event()
 
 
-# ── HTTP helpers ───────────────────────────────────────────────────────────────
+# ── Alert rule setup ───────────────────────────────────────────────────────────
 
-def http_post(url: str, payload: dict, token: Optional[str] = None) -> dict:
-    data = json.dumps(payload).encode()
-    req = urllib.request.Request(url, data=data, method="POST")
-    req.add_header("Content-Type", "application/json")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read())
+def setup_alert_rules(client: LogWatchClient) -> None:
+    """Create demo alert rules if they don't already exist."""
+    try:
+        existing = {r.name for r in client.list_alert_rules()}
+    except LogWatchError as e:
+        print(f"[demo] Could not fetch alert rules: {e}")
+        return
 
-
-def http_get(url: str, token: str) -> None:
-    req = urllib.request.Request(url, method="GET")
-    req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=10):
-        pass
-
-
-# ── Registration ───────────────────────────────────────────────────────────────
-
-def register_host(server: str, host: dict) -> bool:
-    url = f"{server}/api/v1/agent/register"
-    for attempt in range(1, 11):
+    for rule in DEMO_ALERT_RULES:
+        if rule["name"] in existing:
+            print(f"[demo] Alert rule already exists: {rule['name']}")
+            continue
         try:
-            resp = http_post(url, {
-                "name":  host["name"],
-                "token": host["token"],
-                "tags":  host["tags"],
-            })
-            print(f"[demo] Registered {host['name']} → host_id={resp.get('host_id', '?')}")
-            return True
-        except Exception as e:
-            print(f"[demo] Register {host['name']} attempt {attempt}/10 failed: {e}")
-            if shutdown_event.is_set():
-                return False
-            time.sleep(5)
-    return False
+            created = client.create_alert_rule(
+                name=rule["name"],
+                type=rule["type"],
+                config=rule["config"],
+                severity=rule["severity"],
+                cooldown_s=rule["cooldown_s"],
+            )
+            print(f"[demo] Created alert rule: {created.name} ({created.id[:8]}…)")
+        except LogWatchError as e:
+            print(f"[demo] Could not create rule '{rule['name']}': {e}")
 
 
 # ── Log generation ─────────────────────────────────────────────────────────────
@@ -122,25 +153,24 @@ def now_iso() -> str:
 def make_request_log(host_name: str) -> dict:
     method, path, base_status, _ = random.choices(HTTP_PATHS, weights=[w for *_, w in HTTP_PATHS])[0]
     path = path.replace("{id}", str(random.randint(1000, 9999)))
-    ms = int(random.lognormvariate(4.0, 0.8))  # mostly 20–300ms, occasional spikes
+    ms = int(random.lognormvariate(4.0, 0.8))
     ms = min(ms, 8000)
     user_id = random.randint(1000, 99999)
     req_id = f"req-{random.randint(100000, 999999)}"
 
-    # Occasionally return errors
     status = base_status
     level = "INFO"
     extra = ""
 
     if ms > 1000:
         level = "WARN"
-        extra = f" [SLOW]"
+        extra = " [SLOW]"
 
-    if random.random() < 0.03:  # 3% 5xx errors
+    if random.random() < 0.03:
         status = random.choice([500, 502, 503])
         level = "ERROR"
         extra = " upstream_error=true"
-    elif random.random() < 0.02:  # 2% 4xx
+    elif random.random() < 0.02:
         status = random.choice([400, 401, 403, 404, 429])
         level = "WARN"
 
@@ -219,16 +249,16 @@ def make_payment_log(host_name: str) -> dict:
     order_id = f"ORD-{random.randint(10000, 99999)}"
 
     r = random.random()
-    if r < 0.80:  # 80% success
+    if r < 0.80:
         level = "INFO"
         message = f"Payment successful order_id={order_id} amount={amount} user_id={user_id} provider=stripe"
         parsed = {"event": "payment_ok", "order_id": order_id, "amount": amount, "user_id": user_id}
-    elif r < 0.93:  # 13% soft failure
+    elif r < 0.93:
         error = random.choice(PAYMENT_ERRORS)
         level = "WARN"
         message = f"Payment declined order_id={order_id} reason={error} amount={amount} user_id={user_id}"
         parsed = {"event": "payment_declined", "reason": error, "amount": amount}
-    else:  # 7% hard error
+    else:
         level = "ERROR"
         message = f"Payment gateway error order_id={order_id} provider=stripe amount={amount} retry=true"
         parsed = {"event": "payment_error", "order_id": order_id, "amount": amount}
@@ -313,38 +343,214 @@ def generate_log(host_name: str) -> dict:
     return fn(host_name)
 
 
+# ── Metrics generation ─────────────────────────────────────────────────────────
+
+class HostMetricsState:
+    """Tracks per-host metric state so values drift realistically over time."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.t0 = time.time()
+        is_worker = "worker" in name
+        self.cpu_base = 8.0 if is_worker else 25.0
+        self.mem_base_gb = 2.0 if is_worker else 4.0
+        self.mem_total_gb = 8.0
+        self.disk_used_gb = random.uniform(20, 60)
+        self.disk_total_gb = 200.0
+        self.net_bytes_sent = random.randint(0, 100_000_000)
+        self.net_bytes_recv = random.randint(0, 200_000_000)
+        self._incident = False
+        self._incident_end = 0.0
+
+    def _wave(self, period_s: float, amplitude: float) -> float:
+        t = time.time() - self.t0
+        return amplitude * math.sin(2 * math.pi * t / period_s)
+
+    def sample(self) -> list:
+        now = time.time()
+
+        if not self._incident and random.random() < 0.003:
+            self._incident = True
+            self._incident_end = now + random.uniform(30, 90)
+        if self._incident and now > self._incident_end:
+            self._incident = False
+
+        incident_cpu = random.uniform(40, 75) if self._incident else 0
+        incident_mem = random.uniform(0.5, 1.5) if self._incident else 0
+
+        cpu = (
+            self.cpu_base
+            + self._wave(3600, 15)
+            + self._wave(120, 8)
+            + random.gauss(0, 3)
+            + incident_cpu
+        )
+        cpu = max(0.5, min(99.9, cpu))
+        cores = [max(0.1, min(99.9, cpu + random.gauss(0, 5))) for _ in range(4)]
+
+        mem_used_gb = (
+            self.mem_base_gb
+            + self._wave(1800, 0.5)
+            + random.gauss(0, 0.1)
+            + incident_mem
+        )
+        mem_used_gb = max(0.5, min(self.mem_total_gb - 0.2, mem_used_gb))
+        mem_pct = 100 * mem_used_gb / self.mem_total_gb
+
+        self.disk_used_gb += random.uniform(0, 0.005)
+        disk_pct = 100 * self.disk_used_gb / self.disk_total_gb
+
+        net_bw = random.uniform(500_000, 5_000_000) * (1 + incident_cpu / 50)
+        self.net_bytes_sent += int(net_bw * 0.4)
+        self.net_bytes_recv += int(net_bw)
+
+        load1 = cpu / 25 + random.gauss(0, 0.1)
+        load1 = max(0.0, load1)
+        load5 = load1 * 0.9 + random.gauss(0, 0.05)
+
+        return [
+            {"name": "cpu.usage_percent",      "value": round(cpu, 2)},
+            {"name": "cpu.core_usage_percent",  "value": round(cores[0], 2), "tags": {"core": "0"}},
+            {"name": "cpu.core_usage_percent",  "value": round(cores[1], 2), "tags": {"core": "1"}},
+            {"name": "cpu.core_usage_percent",  "value": round(cores[2], 2), "tags": {"core": "2"}},
+            {"name": "cpu.core_usage_percent",  "value": round(cores[3], 2), "tags": {"core": "3"}},
+            {"name": "mem.usage_percent",       "value": round(mem_pct, 2)},
+            {"name": "mem.used_bytes",          "value": round(mem_used_gb * 1e9)},
+            {"name": "mem.total_bytes",         "value": round(self.mem_total_gb * 1e9)},
+            {"name": "mem.free_bytes",          "value": round((self.mem_total_gb - mem_used_gb) * 1e9)},
+            {"name": "mem.swap_usage_percent",  "value": round(random.uniform(0, 5), 2)},
+            {"name": "disk.usage_percent",      "value": round(disk_pct, 2),
+             "tags": {"mount": "/", "device": "sda1"}},
+            {"name": "disk.used_bytes",         "value": round(self.disk_used_gb * 1e9),
+             "tags": {"mount": "/", "device": "sda1"}},
+            {"name": "disk.free_bytes",         "value": round((self.disk_total_gb - self.disk_used_gb) * 1e9),
+             "tags": {"mount": "/", "device": "sda1"}},
+            {"name": "disk.read_bytes",         "value": random.randint(0, 5_000_000),
+             "tags": {"device": "sda"}},
+            {"name": "disk.write_bytes",        "value": random.randint(0, 8_000_000),
+             "tags": {"device": "sda"}},
+            {"name": "net.bytes_sent",          "value": self.net_bytes_sent,
+             "tags": {"interface": "eth0"}},
+            {"name": "net.bytes_recv",          "value": self.net_bytes_recv,
+             "tags": {"interface": "eth0"}},
+            {"name": "net.packets_sent",        "value": random.randint(500, 5000),
+             "tags": {"interface": "eth0"}},
+            {"name": "net.packets_recv",        "value": random.randint(800, 8000),
+             "tags": {"interface": "eth0"}},
+            {"name": "load.1m",                 "value": round(max(0.0, load1), 2)},
+            {"name": "load.5m",                 "value": round(max(0.0, load5), 2)},
+            {"name": "load.15m",                "value": round(max(0.0, load5 * 0.85), 2)},
+            {"name": "process.count",           "value": random.randint(120, 200)},
+            {"name": "process.zombie_count",    "value": random.choice([0, 0, 0, 1])},
+        ]
+
+
+# ── Health checks generation ───────────────────────────────────────────────────
+
+def make_checks(host_name: str) -> list:
+    is_worker = "worker" in host_name
+    checks = []
+
+    api_ms = int(random.lognormvariate(2.5, 0.4))
+    checks.append({
+        "name": "API health",
+        "status": "fail" if random.random() < 0.02 else "ok",
+        "duration_ms": min(api_ms, 500),
+        "message": "HTTP 200" if random.random() > 0.02 else "connection refused",
+    })
+
+    pg_ms = int(random.lognormvariate(2.0, 0.5))
+    checks.append({
+        "name": "PostgreSQL",
+        "status": "ok" if random.random() > 0.01 else "fail",
+        "duration_ms": min(pg_ms, 200),
+        "message": "tcp connected to localhost:5432" if random.random() > 0.01 else "connection timeout",
+    })
+
+    redis_ms = int(random.lognormvariate(1.5, 0.3))
+    checks.append({
+        "name": "Redis",
+        "status": "ok" if random.random() > 0.01 else "warn",
+        "duration_ms": min(redis_ms, 100),
+        "message": "tcp connected to localhost:6379",
+    })
+
+    if not is_worker:
+        nginx_ms = int(random.lognormvariate(2.0, 0.3))
+        checks.append({
+            "name": "Nginx",
+            "status": "ok",
+            "duration_ms": min(nginx_ms, 100),
+            "message": "HTTP 200",
+        })
+        ssl_ok = random.random() > 0.05
+        checks.append({
+            "name": "SSL cert",
+            "status": "ok" if ssl_ok else "warn",
+            "duration_ms": int(random.uniform(5, 20)),
+            "message": "cert valid, expires in 42 days" if ssl_ok else "cert expires in 6 days",
+        })
+    else:
+        ch_ms = int(random.lognormvariate(3.0, 0.5))
+        checks.append({
+            "name": "ClickHouse",
+            "status": "ok" if random.random() > 0.02 else "fail",
+            "duration_ms": min(ch_ms, 300),
+            "message": "tcp connected to clickhouse:9000",
+        })
+
+    return checks
+
+
 # ── Host runner ────────────────────────────────────────────────────────────────
 
-def run_host(server: str, host: dict, rate: float):
-    """Generate and send logs for one host indefinitely."""
-    name  = host["name"]
-    token = host["token"]
-    ingest_url   = f"{server}/api/v1/ingest/logs"
-    heartbeat_url = f"{server}/api/v1/agent/heartbeat"
-
-    batch_size    = max(1, int(rate * 2))   # ~2s worth of logs per batch
-    sleep_between = batch_size / rate        # seconds between flushes
+def run_host(agent: AgentClient, rate: float):
+    """Generate and send logs, metrics, and checks for one host indefinitely."""
+    name = agent.host_name
+    batch_size    = max(1, int(rate * 2))
+    sleep_between = batch_size / rate
 
     last_heartbeat = 0.0
+    last_metrics   = 0.0
+    last_checks    = 0.0
 
-    print(f"[demo] {name}: generating {rate:.1f} logs/s in batches of {batch_size}")
+    metrics_state = HostMetricsState(name)
+
+    print(f"[demo] {name}: logs={rate:.1f}/s  metrics=every 10s  checks=every 30s")
 
     while not shutdown_event.is_set():
-        # Heartbeat every 30s
         now = time.time()
+
+        # ── Heartbeat every 30s ──
         if now - last_heartbeat > 30:
             try:
-                http_get(heartbeat_url, token)
+                agent.heartbeat()
                 last_heartbeat = now
-            except Exception as e:
+            except LogWatchError as e:
                 print(f"[demo] {name} heartbeat error: {e}")
 
-        # Build batch
+        # ── Metrics every 10s ──
+        if now - last_metrics >= 10:
+            try:
+                agent.ingest_metrics(metrics_state.sample())
+                last_metrics = now
+            except LogWatchError as e:
+                print(f"[demo] {name} metrics error: {e}")
+
+        # ── Checks every 30s ──
+        if now - last_checks >= 30:
+            try:
+                agent.ingest_checks(make_checks(name))
+                last_checks = now
+            except LogWatchError as e:
+                print(f"[demo] {name} checks error: {e}")
+
+        # ── Log batch ──
         batch = [generate_log(name) for _ in range(batch_size)]
 
-        # Occasional error burst (simulates an incident)
+        # Occasional payment error burst (triggers the "Payment service errors" alert)
         if random.random() < 0.02:
-            burst = [
+            batch.extend([
                 {
                     "ts": now_iso(),
                     "level": "ERROR",
@@ -361,12 +567,11 @@ def run_host(server: str, host: dict, rate: float):
                     "parsed": {"event": "service_degraded"},
                     "tags": {"service": "payment-service", "alert": "true", "env": "production"},
                 },
-            ]
-            batch.extend(burst)
+            ])
 
         try:
-            http_post(ingest_url, {"host": name, "batch": batch}, token)
-        except Exception as e:
+            agent.ingest_logs(batch)
+        except LogWatchError as e:
             print(f"[demo] {name} ingest error: {e}")
 
         shutdown_event.wait(sleep_between)
@@ -377,28 +582,58 @@ def run_host(server: str, host: dict, rate: float):
 # ── Main ───────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="LogWatch demo log generator")
-    parser.add_argument("--server", default="http://logwatch:4433", help="LogWatch server URL")
-    parser.add_argument("--rate",   type=float, default=3.0, help="Logs per second per host")
+    parser = argparse.ArgumentParser(description="LogWatch demo log + metrics + checks generator")
+    parser.add_argument("--server",   default="http://logwatch:4433", help="LogWatch server URL")
+    parser.add_argument("--rate",     type=float, default=3.0, help="Logs per second per host")
+    parser.add_argument("--email",    default="admin@logwatch.local", help="Dashboard user email")
+    parser.add_argument("--password", default="changeme", help="Dashboard user password")
     args = parser.parse_args()
 
     print(f"[demo] LogWatch demo starting — server={args.server} rate={args.rate}/s per host")
-    print(f"[demo] Registering {len(HOSTS)} demo hosts...")
 
     signal.signal(signal.SIGINT,  lambda *_: (shutdown_event.set(), print("\n[demo] Shutting down...")))
-    signal.signal(signal.SIGTERM, lambda *_: (shutdown_event.set()))
+    signal.signal(signal.SIGTERM, lambda *_: shutdown_event.set())
 
-    # Register all hosts (retry until server is up)
-    for host in HOSTS:
-        if not register_host(args.server, host):
-            print(f"[demo] Failed to register {host['name']} — exiting")
+    # ── Register all agent hosts ──────────────────────────────────────────────
+    agents: list[AgentClient] = []
+    print(f"[demo] Registering {len(HOSTS)} demo hosts...")
+    for host_cfg in HOSTS:
+        agent = AgentClient(
+            base_url=args.server,
+            token=host_cfg["token"],
+            host_name=host_cfg["name"],
+            tags=host_cfg["tags"],
+        )
+        for attempt in range(1, 11):
+            try:
+                host_id = agent.register()
+                print(f"[demo] Registered {host_cfg['name']} → host_id={host_id[:8]}…")
+                break
+            except LogWatchError as e:
+                print(f"[demo] Register {host_cfg['name']} attempt {attempt}/10 failed: {e}")
+                if shutdown_event.is_set():
+                    sys.exit(0)
+                time.sleep(5)
+        else:
+            print(f"[demo] Failed to register {host_cfg['name']} — exiting")
             sys.exit(1)
+        agents.append(agent)
 
-    print(f"[demo] All hosts registered. Streaming logs... (Ctrl+C to stop)\n")
+    # ── Set up demo alert rules via dashboard client ──────────────────────────
+    print(f"[demo] Connecting as dashboard user to set up alert rules...")
+    try:
+        dashboard = LogWatchClient(args.server, args.email, args.password)
+        setup_alert_rules(dashboard)
+        dashboard.close()
+    except LogWatchError as e:
+        print(f"[demo] Could not connect as dashboard user: {e}")
+        print(f"[demo] Alert rules not created — continuing anyway")
 
+    # ── Start host threads ────────────────────────────────────────────────────
+    print(f"[demo] All hosts registered. Streaming logs + metrics + checks... (Ctrl+C to stop)\n")
     threads = [
-        threading.Thread(target=run_host, args=(args.server, host, args.rate), daemon=True)
-        for host in HOSTS
+        threading.Thread(target=run_host, args=(agent, args.rate), daemon=True)
+        for agent in agents
     ]
     for t in threads:
         t.start()
@@ -406,6 +641,8 @@ def main():
     shutdown_event.wait()
     for t in threads:
         t.join(timeout=5)
+    for agent in agents:
+        agent.close()
 
     print("[demo] Done.")
 

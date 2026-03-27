@@ -30,7 +30,9 @@ services:
     restart: unless-stopped
 
   demo:
-    build: ./demo
+    build:
+      context: .
+      dockerfile: demo/Dockerfile
     command: ["--server", "http://logwatch:4433", "--rate", "3"]
     depends_on:
       - logwatch

@@ -127,7 +127,7 @@ export default function LogFilters({ filters, onChange }: Props) {
         >
           <option value="">All hosts</option>
           {hostsData?.hosts.map((h) => (
-            <option key={h.id} value={h.id}>
+            <option key={h.id} value={h.name}>
               {h.name}
             </option>
           ))}

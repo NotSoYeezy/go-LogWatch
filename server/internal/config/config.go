@@ -12,6 +12,12 @@ type Config struct {
 	RedisURL      string
 	SecretKey     string
 	BaseURL       string
+	// SMTP for alert notifications
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
 }
 
 func Load() *Config {
@@ -22,6 +28,11 @@ func Load() *Config {
 		RedisURL:      getEnv("REDIS_URL", "redis://localhost:6379"),
 		SecretKey:     getEnv("SECRET_KEY", "change-me-in-production"),
 		BaseURL:       getEnv("BASE_URL", "http://localhost:4433"),
+		SMTPHost:      getEnv("SMTP_HOST", ""),
+		SMTPPort:      getEnvInt("SMTP_PORT", 587),
+		SMTPUser:      getEnv("SMTP_USER", ""),
+		SMTPPassword:  getEnv("SMTP_PASSWORD", ""),
+		SMTPFrom:      getEnv("SMTP_FROM", "alerts@logwatch.local"),
 	}
 }
 

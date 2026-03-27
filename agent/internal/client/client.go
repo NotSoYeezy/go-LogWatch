@@ -117,6 +117,49 @@ func (c *Client) SendBatch(hostName string, entries []LogEntry) error {
 	return nil
 }
 
+type MetricEntry struct {
+	Name  string            `json:"name"`
+	Value float64           `json:"value"`
+	Tags  map[string]string `json:"tags,omitempty"`
+}
+
+type MetricsPayload struct {
+	Host    string        `json:"host"`
+	Metrics []MetricEntry `json:"metrics"`
+}
+
+func (c *Client) SendMetrics(hostName string, metrics []MetricEntry) error {
+	payload := MetricsPayload{Host: hostName, Metrics: metrics}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = c.doRequest("POST", "/api/v1/ingest/metrics", c.agentToken, body)
+	return err
+}
+
+type CheckResultEntry struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	DurationMs uint32 `json:"duration_ms"`
+	Message    string `json:"message"`
+}
+
+type ChecksPayload struct {
+	Host   string             `json:"host"`
+	Checks []CheckResultEntry `json:"checks"`
+}
+
+func (c *Client) SendChecks(hostName string, checks []CheckResultEntry) error {
+	payload := ChecksPayload{Host: hostName, Checks: checks}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = c.doRequest("POST", "/api/v1/ingest/checks", c.agentToken, body)
+	return err
+}
+
 func (c *Client) doRequest(method, path, token string, body []byte) ([]byte, error) {
 	var bodyReader io.Reader
 	if body != nil {

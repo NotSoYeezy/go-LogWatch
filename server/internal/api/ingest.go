@@ -58,6 +58,7 @@ func (h *IngestHandler) IngestLogs(c *fiber.Ctx) error {
 	}
 
 	hostID, _ := c.Locals("host_id").(string)
+	hostName, _ := c.Locals("host_name").(string)
 
 	var batch models.IngestBatch
 	if err := c.BodyParser(&batch); err != nil {
@@ -70,7 +71,7 @@ func (h *IngestHandler) IngestLogs(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(errResp("TOO_LARGE", "batch exceeds 10000 entries"))
 	}
 
-	if err := ch.InsertLogs(c.Context(), h.ch, hostID, batch.Batch); err != nil {
+	if err := ch.InsertLogs(c.Context(), h.ch, hostID, hostName, batch.Batch); err != nil {
 		slog.Error("insert logs to clickhouse", "err", err)
 		// Fallback: push to Redis queue
 		if h.redis != nil {
@@ -88,4 +89,27 @@ func (h *IngestHandler) pushFallback(batch models.IngestBatch) {
 		return
 	}
 	h.redis.LPush(context.Background(), "ingest:fallback", data)
+}
+
+func (h *IngestHandler) IngestMetrics(c *fiber.Ctx) error {
+	if h.ch == nil {
+		return c.Status(fiber.StatusServiceUnavailable).JSON(errResp("DEGRADED", "metrics storage unavailable"))
+	}
+
+	hostID, _ := c.Locals("host_id").(string)
+	hostName, _ := c.Locals("host_name").(string)
+
+	var batch models.MetricIngestBatch
+	if err := c.BodyParser(&batch); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(errResp("BAD_REQUEST", "invalid JSON"))
+	}
+	if len(batch.Metrics) == 0 {
+		return c.SendStatus(fiber.StatusNoContent)
+	}
+
+	if err := ch.InsertMetrics(c.Context(), h.ch, hostID, hostName, batch.Metrics); err != nil {
+		slog.Error("insert metrics to clickhouse", "err", err)
+		return c.Status(fiber.StatusInternalServerError).JSON(errResp("INTERNAL", "ingest failed"))
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }

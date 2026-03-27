@@ -11,7 +11,7 @@ import (
 	"github.com/logwatch/server/internal/models"
 )
 
-func InsertLogs(ctx context.Context, conn driver.Conn, hostID string, entries []models.RawLogEntry) error {
+func InsertLogs(ctx context.Context, conn driver.Conn, hostID, hostName string, entries []models.RawLogEntry) error {
 	batch, err := conn.PrepareBatch(ctx, `INSERT INTO logs (ts, host_id, host_name, level, source, message, parsed, tags)`)
 	if err != nil {
 		return fmt.Errorf("prepare batch: %w", err)
@@ -46,7 +46,7 @@ func InsertLogs(ctx context.Context, conn driver.Conn, hostID string, entries []
 			tags = map[string]string{}
 		}
 
-		if err := batch.Append(ts, hostID, "", e.Level, src, msg, parsedStr, tags); err != nil {
+		if err := batch.Append(ts, hostID, hostName, e.Level, src, msg, parsedStr, tags); err != nil {
 			return fmt.Errorf("batch append: %w", err)
 		}
 	}

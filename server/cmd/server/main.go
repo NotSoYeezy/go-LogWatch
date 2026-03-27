@@ -9,14 +9,51 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/logwatch/server/internal/alerting"
 	"github.com/logwatch/server/internal/api"
 	"github.com/logwatch/server/internal/auth"
 	"github.com/logwatch/server/internal/ch"
 	"github.com/logwatch/server/internal/config"
 	"github.com/logwatch/server/internal/db"
 	"github.com/logwatch/server/internal/models"
+	"github.com/logwatch/server/internal/notify"
 	"github.com/redis/go-redis/v9"
 )
+
+const migration002 = `
+CREATE TABLE IF NOT EXISTS alert_rules (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT NOT NULL,
+  type       TEXT NOT NULL,
+  config     JSONB NOT NULL DEFAULT '{}',
+  severity   TEXT NOT NULL DEFAULT 'warning',
+  cooldown_s INT DEFAULT 900,
+  enabled    BOOLEAN DEFAULT TRUE,
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS alerts (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rule_id     UUID REFERENCES alert_rules(id) ON DELETE CASCADE,
+  status      TEXT DEFAULT 'firing',
+  started_at  TIMESTAMPTZ DEFAULT NOW(),
+  resolved_at TIMESTAMPTZ,
+  details     JSONB
+);
+CREATE TABLE IF NOT EXISTS notification_channels (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT NOT NULL,
+  type       TEXT NOT NULL,
+  config     JSONB NOT NULL DEFAULT '{}',
+  enabled    BOOLEAN DEFAULT TRUE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS alert_rule_channels (
+  alert_rule_id UUID REFERENCES alert_rules(id) ON DELETE CASCADE,
+  channel_id    UUID REFERENCES notification_channels(id) ON DELETE CASCADE,
+  PRIMARY KEY (alert_rule_id, channel_id)
+);
+`
 
 // migration001 is embedded at build via go generate or read at runtime.
 // For simplicity, define inline here — the full SQL is in migrations/001_init.sql.
@@ -113,6 +150,30 @@ CREATE TABLE IF NOT EXISTS check_results (
 PARTITION BY toYYYYMM(ts)
 ORDER BY (host_id, check_name, ts)
 TTL toDateTime(ts) + INTERVAL 90 DAY;
+
+CREATE TABLE IF NOT EXISTS metrics_5m (
+  ts        DateTime('UTC'),
+  host_id   UUID,
+  host_name LowCardinality(String),
+  name      LowCardinality(String),
+  tags      Map(String, String),
+  avg_value AggregateFunction(avg, Float64),
+  max_value AggregateFunction(max, Float64),
+  min_value AggregateFunction(min, Float64)
+) ENGINE = AggregatingMergeTree()
+PARTITION BY toYYYYMM(ts)
+ORDER BY (host_id, name, ts);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS metrics_5m_mv
+TO metrics_5m
+AS SELECT
+  toStartOfFiveMinutes(ts) AS ts,
+  host_id, host_name, name, tags,
+  avgState(value)   AS avg_value,
+  maxState(value)   AS max_value,
+  minState(value)   AS min_value
+FROM metrics
+GROUP BY ts, host_id, host_name, name, tags;
 `
 
 func main() {
@@ -134,6 +195,7 @@ func main() {
 
 	migrations := []db.Migration{
 		{Version: "001", SQL: migration001},
+		{Version: "002", SQL: migration002},
 	}
 	if err := db.Migrate(ctx, pool, migrations); err != nil {
 		slog.Error("migrate postgres", "err", err)
@@ -166,21 +228,35 @@ func main() {
 	// Stores and services
 	userStore := db.NewUserStore(pool)
 	hostStore := db.NewHostStore(pool)
+	alertStore := db.NewAlertStore(pool)
 	jwtSvc := auth.NewJWTService(cfg.SecretKey)
 	mw := auth.NewMiddleware(jwtSvc, pool)
+
+	smtpCfg := notify.SMTPConfig{
+		Host:     cfg.SMTPHost,
+		Port:     cfg.SMTPPort,
+		User:     cfg.SMTPUser,
+		Password: cfg.SMTPPassword,
+		From:     cfg.SMTPFrom,
+	}
 
 	// Handlers
 	authHandler := api.NewAuthHandler(userStore, jwtSvc)
 	ingestHandler := api.NewIngestHandler(hostStore, chConn, rdb)
 	logsHandler := api.NewLogsHandler(hostStore, chConn)
+	metricsHandler := api.NewMetricsHandler(hostStore, chConn)
+	checksHandler := api.NewChecksHandler(hostStore, chConn)
+	alertsHandler := api.NewAlertsHandler(alertStore)
 
-	app := api.NewApp(authHandler, ingestHandler, logsHandler, mw, nil, cfg.BaseURL)
+	app := api.NewApp(authHandler, ingestHandler, logsHandler, metricsHandler, checksHandler, alertsHandler, mw, nil, cfg.BaseURL)
 
 	// Background workers
 	go runHostStatusUpdater(ctx, hostStore)
 	if rdb != nil && chConn != nil {
 		go runFallbackReplayer(ctx, rdb, chConn, hostStore)
 	}
+	alertEngine := alerting.NewEngine(alertStore, hostStore, chConn, smtpCfg)
+	go alertEngine.Run(ctx)
 
 	// Graceful shutdown
 	quit := make(chan os.Signal, 1)

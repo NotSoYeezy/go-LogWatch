@@ -72,10 +72,10 @@ func (m *Middleware) RequireAgentToken(c *fiber.Ctx) error {
 	}
 	hash := hashToken(token)
 
-	var hostID string
+	var hostID, hostName string
 	err := m.db.QueryRow(context.Background(),
-		`SELECT id FROM hosts WHERE token_hash = $1 AND disabled = FALSE`, hash,
-	).Scan(&hostID)
+		`SELECT id, name FROM hosts WHERE token_hash = $1 AND disabled = FALSE`, hash,
+	).Scan(&hostID, &hostName)
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -94,6 +94,7 @@ func (m *Middleware) RequireAgentToken(c *fiber.Ctx) error {
 	}
 
 	c.Locals("host_id", hostID)
+	c.Locals("host_name", hostName)
 	return c.Next()
 }
 

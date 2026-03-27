@@ -108,6 +108,45 @@ func StreamSince(ctx context.Context, conn driver.Conn, since time.Time, hostFil
 	return logs, rows.Err()
 }
 
+// CountLogsInWindow counts log entries matching the given filters in the last windowM minutes.
+// Used by the alert engine for log-type alert rules.
+func CountLogsInWindow(ctx context.Context, conn driver.Conn, level, q string, hosts []string, windowM int) (int, error) {
+	from := time.Now().Add(-time.Duration(windowM) * time.Minute)
+	var conditions []string
+	var args []any
+	conditions = append(conditions, "ts >= ?")
+	args = append(args, from)
+
+	if level != "" {
+		levels := strings.Split(level, ",")
+		placeholders := make([]string, len(levels))
+		for i, l := range levels {
+			placeholders[i] = "?"
+			args = append(args, strings.TrimSpace(l))
+		}
+		conditions = append(conditions, fmt.Sprintf("level IN (%s)", strings.Join(placeholders, ",")))
+	}
+	if q != "" {
+		conditions = append(conditions, "positionCaseInsensitive(message, ?) > 0")
+		args = append(args, q)
+	}
+	if len(hosts) > 0 {
+		placeholders := make([]string, len(hosts))
+		for i, h := range hosts {
+			placeholders[i] = "?"
+			args = append(args, h)
+		}
+		conditions = append(conditions, fmt.Sprintf("host_name IN (%s)", strings.Join(placeholders, ",")))
+	}
+
+	sql := fmt.Sprintf(`SELECT count() FROM logs WHERE %s`, strings.Join(conditions, " AND "))
+	var total uint64
+	if err := conn.QueryRow(ctx, sql, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count logs in window: %w", err)
+	}
+	return int(total), nil
+}
+
 func buildLogWhere(p models.LogSearchParams) (string, []any) {
 	var conditions []string
 	var args []any

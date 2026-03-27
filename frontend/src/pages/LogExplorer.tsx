@@ -1,8 +1,7 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useAuthStore } from '../stores/auth'
 import { useLogs } from '../hooks/useLogs'
 import { useLogStream } from '../hooks/useLogStream'
+import Layout from '../components/Layout'
 import LogFilters, { type FilterState } from '../components/logs/LogFilters'
 import LogTable from '../components/logs/LogTable'
 import { formatISO, subHours } from 'date-fns'
@@ -21,9 +20,6 @@ const DEFAULT_FILTERS: FilterState = {
 }
 
 export default function LogExplorer() {
-  const navigate = useNavigate()
-  const { user, logout } = useAuthStore()
-
   const [mode, setMode] = useState<Mode>('search')
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS)
   const [offset, setOffset] = useState(0)
@@ -44,11 +40,6 @@ export default function LogExplorer() {
   // ── Live mode ─────────────────────────────────────────────────────────────
   const stream = useLogStream()
 
-  function handleLogout() {
-    logout()
-    navigate('/login', { replace: true })
-  }
-
   function handleFiltersChange(f: FilterState) {
     setFilters(f)
     setOffset(0)
@@ -66,30 +57,11 @@ export default function LogExplorer() {
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1
 
   return (
-    <div className="min-h-screen bg-[#0f1117] flex flex-col">
+    <Layout>
+      <div className="flex flex-col flex-1 overflow-hidden bg-[#0f1117]">
       {/* ── Top Bar ── */}
       <header className="bg-[#1a1d27] border-b border-[#2a2d3e] sticky top-0 z-20">
         <div className="flex items-center justify-between px-4 h-14">
-          {/* Logo */}
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-md bg-blue-600 flex items-center justify-center shrink-0">
-              <svg
-                className="w-4 h-4 text-white"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                />
-              </svg>
-            </div>
-            <span className="font-bold text-white tracking-tight">LogWatch</span>
-          </div>
-
           {/* Mode tabs */}
           <div className="flex items-center bg-[#0f1117] border border-[#2a2d3e] rounded-lg p-0.5 gap-0.5">
             <button
@@ -115,30 +87,11 @@ export default function LogExplorer() {
             </button>
           </div>
 
-          {/* User + Logout */}
-          <div className="flex items-center gap-3">
-            {user && (
-              <span className="text-xs text-gray-500 hidden sm:block">
-                {user.name || user.email}
-              </span>
-            )}
-            <button
-              onClick={handleLogout}
-              className="
-                px-3 py-1.5 rounded-md text-xs font-medium
-                text-gray-400 border border-[#2a2d3e]
-                hover:text-white hover:border-gray-500
-                transition-colors
-              "
-            >
-              Logout
-            </button>
-          </div>
         </div>
       </header>
 
       {/* ── Main Content ── */}
-      <main className="flex-1 flex flex-col px-4 py-4 gap-4">
+      <main className="flex-1 min-h-0 flex flex-col px-4 py-4 gap-4">
 
         {/* Filters — only shown in search mode */}
         {mode === 'search' && (
@@ -210,7 +163,7 @@ export default function LogExplorer() {
         )}
 
         {/* Table */}
-        <div className="bg-[#1a1d27] border border-[#2a2d3e] rounded-xl overflow-hidden flex-1 min-h-0">
+        <div className="bg-[#1a1d27] border border-[#2a2d3e] rounded-xl overflow-y-auto flex-1 min-h-0">
           {mode === 'search' ? (
             <>
               <LogTable logs={searchLogs} loading={searchQuery.isLoading} />
@@ -264,6 +217,7 @@ export default function LogExplorer() {
           )}
         </div>
       </main>
-    </div>
+      </div>
+    </Layout>
   )
 }
