@@ -1,7 +1,7 @@
 # LogWatch
 
-> **⚠️ EXPERIMENTAL — This project is fully vibe-coded.**
-> Built entirely through AI-assisted development as a learning/demo project.
+> **⚠️ EXPERIMENTAL - This project is fully vibe-coded.**
+> Built entirely through AI-assisted development as a fun side project for quick observability of personal backend projects.
 > Not intended for production use. Expect rough edges, missing tests, and the occasional cursed architectural decision.
 
 ---
