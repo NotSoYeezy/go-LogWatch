@@ -1,0 +1,35 @@
+server:
+  url: "http://localhost:4433"
+  token: "my-agent-token-replace-this"
+  tls_verify: true
+  retry_interval: 5s
+  batch_size: 1000
+  flush_interval: 2s
+
+host:
+  name: "my-server"
+  tags:
+    env: "production"
+    region: "local"
+
+logs:
+  - path: "/var/log/syslog"
+    parser: "syslog"
+    tags:
+      service: "system"
+  - path: "/var/log/nginx/access.log"
+    parser: "nginx_access"
+    tags:
+      service: "nginx"
+  - path: "/tmp/test.log"
+    parser: "auto"
+    tags:
+      service: "test"
+
+metrics:
+  interval: 10s
+  collect:
+    - cpu
+    - memory
+    - disk
+    - network

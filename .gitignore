@@ -1,0 +1,28 @@
+# Tooling
+.claude/
+
+# Go
+server/vendor/
+agent/vendor/
+*.exe
+*.test
+*.out
+tmp/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*
+
+# Docker
+.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp

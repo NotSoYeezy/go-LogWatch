@@ -1,0 +1,42 @@
+package config
+
+import (
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Port          string
+	PostgresDSN   string
+	ClickhouseDSN string
+	RedisURL      string
+	SecretKey     string
+	BaseURL       string
+}
+
+func Load() *Config {
+	return &Config{
+		Port:          getEnv("PORT", "4433"),
+		PostgresDSN:   getEnv("POSTGRES_DSN", "postgres://logwatch:secret@localhost/logwatch"),
+		ClickhouseDSN: getEnv("CLICKHOUSE_DSN", "clickhouse://localhost:9000/logwatch"),
+		RedisURL:      getEnv("REDIS_URL", "redis://localhost:6379"),
+		SecretKey:     getEnv("SECRET_KEY", "change-me-in-production"),
+		BaseURL:       getEnv("BASE_URL", "http://localhost:4433"),
+	}
+}
+
+func getEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
